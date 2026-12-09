@@ -1,0 +1,13 @@
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+coverage/
+**/coverage/
+.env
+.env.*
+!.env.example
+Backend/prisma/*.db
+Backend/prisma/*.db-journal
+client/.vite/
+*.tsbuildinfo

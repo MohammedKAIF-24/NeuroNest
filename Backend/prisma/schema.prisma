@@ -1,0 +1,184 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+enum SpatialNodeType {
+  lecture_chunk
+  task_microstep
+  schedule_block
+  voice_note
+  concept
+}
+
+enum EnergyLevel {
+  low
+  medium
+  high
+}
+
+enum NodeStatus {
+  unprocessed
+  active
+  completed
+  parked
+}
+
+enum StudyMode {
+  brain_dump
+  concept_cluster
+  micro_steps
+  guided_review
+}
+
+enum BiometricSource {
+  wearable_ble
+  simulated
+  self_report
+}
+
+enum CognitiveLoadLevel {
+  calm
+  focused
+  high_load
+  low_energy
+}
+
+enum TelemetryModality {
+  voice_command
+  speech_to_text
+  narrator
+  camera_tracking
+  touchpad_gesture
+}
+
+enum CameraMode {
+  off
+  local_only
+  simulated
+}
+
+enum BiometricsMode {
+  off
+  bluetooth
+  simulated
+}
+
+model Workspace {
+  id                 String            @id @default(cuid())
+  title              String
+  description        String            @default("")
+  themePreset        String            @default("calm")
+  lowStimulationMode Boolean           @default(false)
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+  nodes              SpatialNode[]
+  connections        NodeConnection[]
+  sessions           StudySession[]
+  biometricReadings  BiometricReading[]
+  telemetryEvents    TelemetryEvent[]
+
+  @@index([updatedAt])
+}
+
+model SpatialNode {
+  id          String          @id @default(cuid())
+  workspaceId String
+  type        SpatialNodeType
+  title       String
+  content     String          @default("")
+  summary     String          @default("")
+  x           Float           @default(0)
+  y           Float           @default(0)
+  width       Float           @default(280)
+  height      Float           @default(180)
+  colorToken  String          @default("lavender")
+  energyLevel EnergyLevel     @default(medium)
+  status      NodeStatus      @default(unprocessed)
+  orderIndex  Int             @default(0)
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+  workspace   Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  outgoing    NodeConnection[] @relation("ConnectionSource")
+  incoming    NodeConnection[] @relation("ConnectionTarget")
+
+  @@index([workspaceId, orderIndex])
+  @@index([workspaceId, type])
+  @@index([workspaceId, status])
+}
+
+model NodeConnection {
+  id             String      @id @default(cuid())
+  workspaceId    String
+  sourceNodeId   String
+  targetNodeId   String
+  relationLabel  String      @default("related idea")
+  createdAt      DateTime    @default(now())
+  workspace      Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  sourceNode     SpatialNode @relation("ConnectionSource", fields: [sourceNodeId], references: [id], onDelete: Cascade)
+  targetNode     SpatialNode @relation("ConnectionTarget", fields: [targetNodeId], references: [id], onDelete: Cascade)
+
+  @@unique([sourceNodeId, targetNodeId, relationLabel])
+  @@index([workspaceId])
+}
+
+model StudySession {
+  id              String     @id @default(cuid())
+  workspaceId     String
+  mode            StudyMode  @default(brain_dump)
+  startedAt       DateTime   @default(now())
+  endedAt         DateTime?
+  checkpointsJson String     @default("[]")
+  workspace       Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, startedAt])
+}
+
+model BiometricReading {
+  id                 String             @id @default(cuid())
+  workspaceId        String
+  source             BiometricSource     @default(self_report)
+  heartRate          Int?
+  hrv                Float?
+  stressScore        Float?
+  cognitiveLoadLevel CognitiveLoadLevel
+  recordedAt         DateTime            @default(now())
+  workspace          Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, recordedAt])
+}
+
+model TelemetryEvent {
+  id          String           @id @default(cuid())
+  workspaceId String
+  modality    TelemetryModality
+  eventType   String
+  payloadJson String           @default("{}")
+  createdAt   DateTime         @default(now())
+  workspace   Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, modality, createdAt])
+}
+
+model UserPreferences {
+  id                   String        @id @default("default")
+  narratorRate         Float         @default(1)
+  narratorPitch        Float         @default(1)
+  narratorVoice        String        @default("default")
+  narratorHighlight    Boolean       @default(true)
+  voiceCommandsEnabled Boolean       @default(true)
+  cameraMode           CameraMode    @default(off)
+  biometricsMode       BiometricsMode @default(off)
+  gestureSensitivity   Float         @default(0.5)
+  sensoryPalette       String        @default("soft")
+  fontScale            Float         @default(1)
+  fontFamily           String        @default("system")
+  lineSpacing          Float         @default(1.65)
+  letterSpacing        Float         @default(0)
+  dyslexiaFriendly     Boolean       @default(false)
+  updatedAt            DateTime      @updatedAt
+}

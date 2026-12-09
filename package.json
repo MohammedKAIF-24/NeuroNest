@@ -1,0 +1,13 @@
+{
+  "name": "intellectual-playground",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A calm, local-first study companion and spatial idea workspace",
+  "scripts": {
+    "dev:api": "npm --prefix Backend run dev",
+    "dev:web": "npm --prefix client run dev",
+    "build:api": "npm --prefix Backend run build",
+    "build:web": "npm --prefix client run build",
+    "test:api": "npm --prefix Backend test"
+  }
+}
