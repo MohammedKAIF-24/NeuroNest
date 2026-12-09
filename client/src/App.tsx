@@ -210,7 +210,7 @@ function App() {
       }
       setWorkspaces(workspaceResult.workspaces);
       await loadWorkspace(workspaceResult.workspaces[0].id);
-    }).catch((cause: unknown) => { if (active) setError(`${messageOf(cause)} Is the API running on port 3001?`); });
+    }).catch((cause: unknown) => { if (active) setError(messageOf(cause)); });
     return () => { active = false; };
   }, [loadWorkspace]);
 
