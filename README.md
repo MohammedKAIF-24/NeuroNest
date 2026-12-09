@@ -1,4 +1,4 @@
-# neuro-nest
+# NeuroNest
 
 A calm, local-first study companion that turns lecture notes and rigid schedules into movable idea cards, flexible study blocks, and gentle next steps.
 
