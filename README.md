@@ -47,6 +47,14 @@ npm run dev
 
 Open the Vite URL printed in the terminal (normally `http://localhost:5173`). The first browser profile creates a sample workspace. Its profile id is stored in that browser's local storage; it is not an authentication or security boundary.
 
+## Deploying on Cloudflare Pages
+
+1. Connect this GitHub repository to Cloudflare Pages.
+2. Set the root directory to `client`, the build command to `npm run build`, and the build output directory to `dist`.
+3. Add `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` under the Pages project's **Environment variables** for each deployment environment.
+
+Vite embeds `VITE_` variables into the static build at build time. Trigger a new build after changing either value. The `client/public/_redirects` file lets Pages serve the app entry point for direct links and browser refreshes.
+
 ### Build and tests
 ```powershell
 cd client
