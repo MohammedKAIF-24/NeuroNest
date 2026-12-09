@@ -129,7 +129,11 @@ button:disabled { opacity: .58; cursor: not-allowed !important; }
 .progress-heading { display: flex; align-items: center; justify-content: space-between; color: #96978e; font-size: 8px; letter-spacing: .9px; font-weight: 700; }
 .progress-heading svg { color: #8d9b88; }
 .progress-track { height: 5px; background: #eae9e2; overflow: hidden; border-radius: 9px; margin-top: 10px; }
-.progress-track > span { display: block; height: 100%; background: var(--gradient-aura); border-radius: inherit; transition: width .3s ease; }
+.progress-track > span { display: block; height: 100%; background: var(--gradient-aura); border-radius: inherit; }
+@media (prefers-reduced-motion: no-preference) {
+  .progress-track > span { transition: width 900ms ease-out; }
+  :root[data-low-stim="true"] .progress-track > span { transition-duration: 900ms !important; }
+}
 .progress-copy { font-size: 9px; color: #96968f; margin-top: 8px; }
 .sidebar-bottom { margin-top: auto; padding-top: 20px; }
 .low-stim-card { padding: 11px 11px 9px; border: 1px solid #ebe8de; border-radius: 11px; background: #f4f2e9; margin-bottom: 11px; }
