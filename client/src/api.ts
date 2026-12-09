@@ -1,13 +1,9 @@
-import {
-  collection, deleteDoc, doc, getDoc, getDocs, limit, orderBy, query, setDoc, updateDoc,
-  where, writeBatch, type DocumentData, type Firestore, type WriteBatch,
-} from "firebase/firestore";
-import { getAppDatabase } from "./firebase";
+import { supabase } from "./supabase";
 import type {
   Checkpoint, CognitiveLoad, EnergyLevel, NodeConnection, NodeStatus, NodeType, Preferences, SpatialNode, Workspace,
 } from "./types";
 
-const profileStorageKey = "intellectual-playground.firebase-profile";
+const profileStorageKey = "intellectual-playground.profile";
 const defaultPreferences: Preferences = {
   narratorRate: 0.95,
   narratorPitch: 1,
@@ -27,28 +23,48 @@ const defaultPreferences: Preferences = {
 
 type JsonRecord = Record<string, unknown>;
 
-function getProfileId(db: Firestore): string {
+function getProfileId(): string {
   const existing = window.localStorage.getItem(profileStorageKey);
   if (existing) return existing;
-  const id = doc(collection(db, "localProfiles")).id;
+  const id = crypto.randomUUID();
   window.localStorage.setItem(profileStorageKey, id);
   return id;
 }
 
-function profileCollections(db: Firestore) {
-  const profileId = getProfileId(db);
-  return {
-    profileId,
-    workspaces: collection(db, "localProfiles", profileId, "workspaces"),
-    nodes: collection(db, "localProfiles", profileId, "spatialNodes"),
-    connections: collection(db, "localProfiles", profileId, "connections"),
-    biometrics: collection(db, "localProfiles", profileId, "biometricReadings"),
-    preferences: doc(db, "localProfiles", profileId, "preferences", "default"),
-  };
+function toDatabase(record: object): JsonRecord {
+  return Object.fromEntries(
+    Object.entries(record).map(([key, value]) => [
+      key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`),
+      value,
+    ]),
+  );
 }
 
-function documentValue<T>(id: string, data: DocumentData): T {
-  return { ...data, id } as T;
+function fromDatabase<T>(record: JsonRecord): T {
+  return Object.fromEntries(
+    Object.entries(record).map(([key, value]) => [
+      key.replace(/_([a-z])/g, (_match, letter: string) => letter.toUpperCase()),
+      value,
+    ]),
+  ) as T;
+}
+
+function apiError(error: unknown): Error {
+  if (error instanceof Error) return error;
+  if (error && typeof error === "object" && "message" in error && typeof error.message === "string") {
+    return new Error(error.message);
+  }
+  return new Error("The Supabase request could not be completed.");
+}
+
+function checkError(error: unknown): void {
+  if (error) throw apiError(error);
+}
+
+function requiredData<T>(data: T | null, error: unknown, message: string): T {
+  checkError(error);
+  if (data === null) throw new Error(message);
+  return data;
 }
 
 function parseBody(options: RequestInit): JsonRecord {
@@ -75,25 +91,20 @@ function currentTime(): string {
   return new Date().toISOString();
 }
 
-function firestoreError(error: unknown): Error {
-  if (error && typeof error === "object" && "code" in error && error.code === "permission-denied") {
-    return new Error("Firestore denied this request. Check the database rules in the Firebase console.");
-  }
-  return error instanceof Error ? error : new Error("The Firebase request could not be completed.");
+function newId(): string {
+  return crypto.randomUUID();
 }
 
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
   try {
-    const db = getAppDatabase();
-    const collections = profileCollections(db);
+    const profileId = getProfileId();
     const url = new URL(path, "https://intellectual-playground.invalid");
     const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
     const method = (options.method ?? "GET").toUpperCase();
     const body = parseBody(options);
-    const result = await dispatch(db, collections, parts, url, method, body);
-    return result as T;
+    return await dispatch(profileId, parts, url, method, body) as T;
   } catch (error) {
-    throw firestoreError(error);
+    throw apiError(error);
   }
 }
 
@@ -106,108 +117,115 @@ export function patch<T>(path: string, body: unknown): Promise<T> {
 }
 
 async function dispatch(
-  db: Firestore,
-  collections: ReturnType<typeof profileCollections>,
+  profileId: string,
   parts: string[],
   url: URL,
   method: string,
   body: JsonRecord,
 ): Promise<unknown> {
   if (parts[0] === "preferences" && parts.length === 1) {
-    if (method === "GET") return { preferences: await readPreferences(collections.preferences) };
-    if (method === "PATCH") return { preferences: await savePreferences(collections.preferences, body) };
+    if (method === "GET") return { preferences: await readPreferences(profileId) };
+    if (method === "PATCH") return { preferences: await savePreferences(profileId, body) };
   }
 
   if (parts[0] === "workspaces" && parts.length === 1 && method === "GET") {
-    const result = await getDocs(query(collections.workspaces, orderBy("updatedAt", "desc")));
-    return { workspaces: result.docs.map((item) => documentValue<Workspace>(item.id, item.data())) };
+    const { data, error } = await supabase.from("workspaces")
+      .select("*")
+      .eq("profile_id", profileId)
+      .order("updated_at", { ascending: false });
+    const rows = requiredData(data, error, "Could not load workspaces.");
+    return { workspaces: rows.map((row) => fromDatabase<Workspace>(row)) };
   }
   if (parts[0] === "workspaces" && parts.length === 1 && method === "POST") {
-    return { workspace: await createWorkspace(collections.workspaces, body) };
+    return { workspace: await createWorkspace(profileId, body) };
   }
   if (parts[0] === "workspaces" && parts.length >= 2) {
     const workspaceId = parts[1];
     if (!workspaceId) throw new Error("Workspace id is required.");
     if (parts.length === 2) {
-      if (method === "GET") return { workspace: await loadWorkspace(collections, workspaceId) };
-      if (method === "PATCH") return { workspace: await updateWorkspace(collections.workspaces, workspaceId, body) };
+      if (method === "GET") return { workspace: await loadWorkspace(profileId, workspaceId) };
+      if (method === "PATCH") return { workspace: await updateWorkspace(profileId, workspaceId, body) };
       if (method === "DELETE") {
-        await deleteWorkspace(db, collections, workspaceId);
+        await deleteWorkspace(profileId, workspaceId);
         return undefined;
       }
     }
     if (parts[2] === "nodes" && parts.length === 3) {
-      if (method === "GET") return { nodes: await listNodes(collections.nodes, workspaceId) };
-      if (method === "POST") return { node: await createNode(collections.nodes, workspaceId, body) };
+      if (method === "GET") return { nodes: await listNodes(profileId, workspaceId) };
+      if (method === "POST") return { node: await createNode(profileId, workspaceId, body) };
     }
     if (parts[2] === "connections" && parts.length === 3) {
-      if (method === "POST") return { connection: await createConnection(collections, workspaceId, body) };
+      if (method === "POST") return { connection: await createConnection(profileId, workspaceId, body) };
       if (method === "DELETE") {
-        await removeConnection(collections.connections, workspaceId, url.searchParams.get("connectionId"));
+        await removeConnection(profileId, workspaceId, url.searchParams.get("connectionId"));
         return undefined;
       }
     }
     if (parts[2] === "offload" && parts[3] === "lecture" && method === "POST") {
-      return offloadLecture(db, collections, workspaceId, body);
+      return offloadLecture(profileId, workspaceId, body);
     }
     if (parts[2] === "offload" && parts[3] === "schedule" && method === "POST") {
-      return offloadSchedule(db, collections, workspaceId, body);
+      return offloadSchedule(profileId, workspaceId, body);
     }
     if (parts[2] === "voice" && parts[3] === "dictate" && method === "POST") {
-      return { node: await dictate(collections.nodes, workspaceId, body) };
+      return { node: await dictate(profileId, workspaceId, body) };
     }
     if (parts[2] === "voice" && parts[3] === "command" && method === "POST") {
       return { action: parseVoiceCommand(requiredString(body.text, "Text")) };
     }
     if (parts[2] === "biometrics" && method === "POST") {
-      return recordBiometrics(collections.biometrics, workspaceId, body);
+      return recordBiometrics(profileId, workspaceId, body);
     }
     if (parts[2] === "sessions" && parts[3] === "checkpoint" && method === "POST") {
-      return createCheckpoint(db, collections, workspaceId, body);
+      return createCheckpoint(profileId, workspaceId, body);
     }
     if (parts[2] === "sessions" && parts[3] === "restore" && method === "POST") {
-      return restoreCheckpoint(db, collections, workspaceId, body);
+      return restoreCheckpoint(profileId, workspaceId, body);
     }
   }
   if (parts[0] === "nodes" && parts[1] === "batch-update" && method === "POST") {
-    return { nodes: await batchUpdateNodes(db, collections.nodes, body) };
+    return { nodes: await batchUpdateNodes(profileId, body) };
   }
   if (parts[0] === "nodes" && parts.length === 2) {
     const nodeId = parts[1];
-    if (method === "PATCH") return { node: await updateNode(collections.nodes, nodeId, body) };
+    if (method === "PATCH") return { node: await updateNode(profileId, nodeId, body) };
     if (method === "DELETE") {
-      await deleteNode(collections, nodeId);
+      await deleteNode(profileId, nodeId);
       return undefined;
     }
   }
-  throw new Error(`Unsupported Firebase data operation: ${method} ${url.pathname}`);
+  throw new Error(`Unsupported data operation: ${method} ${url.pathname}`);
 }
 
-async function readPreferences(reference: ReturnType<typeof profileCollections>["preferences"]): Promise<Preferences> {
-  const snapshot = await getDoc(reference);
-  const preferences = { ...defaultPreferences, ...(snapshot.exists() ? snapshot.data() : {}) };
-  if (!snapshot.exists()) await setDoc(reference, { ...preferences, updatedAt: currentTime() });
-  return preferences as Preferences;
+async function readPreferences(profileId: string): Promise<Preferences> {
+  const { data, error } = await supabase.from("preferences")
+    .select("*")
+    .eq("profile_id", profileId)
+    .maybeSingle();
+  checkError(error);
+  if (data) return { ...defaultPreferences, ...fromDatabase<Preferences & { updatedAt?: string }>(data) };
+
+  const initial = { ...defaultPreferences, profileId, updatedAt: currentTime() };
+  const { error: insertError } = await supabase.from("preferences")
+    .upsert(toDatabase(initial), { onConflict: "profile_id" });
+  checkError(insertError);
+  return defaultPreferences;
 }
 
-async function savePreferences(
-  reference: ReturnType<typeof profileCollections>["preferences"],
-  changes: JsonRecord,
-): Promise<Preferences> {
-  const snapshot = await getDoc(reference);
-  const current = { ...defaultPreferences, ...(snapshot.exists() ? snapshot.data() : {}) };
-  const next = { ...current, ...changes, updatedAt: currentTime() };
-  await setDoc(reference, next, { merge: true });
+async function savePreferences(profileId: string, changes: JsonRecord): Promise<Preferences> {
+  const current = await readPreferences(profileId);
+  const next = { ...current, ...changes, profileId, updatedAt: currentTime() };
+  const { error } = await supabase.from("preferences")
+    .upsert(toDatabase(next), { onConflict: "profile_id" });
+  checkError(error);
   return next as Preferences;
 }
 
-async function createWorkspace(
-  workspaces: ReturnType<typeof profileCollections>["workspaces"],
-  input: JsonRecord,
-): Promise<Workspace> {
+async function createWorkspace(profileId: string, input: JsonRecord): Promise<Workspace> {
   const now = currentTime();
-  const reference = doc(workspaces);
-  const data = {
+  const workspace = {
+    id: newId(),
+    profileId,
     title: requiredString(input.title, "Workspace title"),
     description: typeof input.description === "string" ? input.description : "",
     themePreset: typeof input.themePreset === "string" ? input.themePreset : "soft",
@@ -215,66 +233,70 @@ async function createWorkspace(
     createdAt: now,
     updatedAt: now,
   };
-  await setDoc(reference, data);
-  return { ...data, id: reference.id };
+  const { error } = await supabase.from("workspaces").insert(toDatabase(workspace));
+  checkError(error);
+  return workspace;
 }
 
-async function updateWorkspace(
-  workspaces: ReturnType<typeof profileCollections>["workspaces"],
-  id: string,
-  changes: JsonRecord,
-): Promise<Workspace> {
-  const reference = doc(workspaces, id);
-  const snapshot = await getDoc(reference);
-  if (!snapshot.exists()) throw new Error("Workspace not found.");
+async function updateWorkspace(profileId: string, id: string, changes: JsonRecord): Promise<Workspace> {
   const patch: JsonRecord = { updatedAt: currentTime() };
   for (const key of ["title", "description", "themePreset", "lowStimulationMode"]) {
     if (key in changes) patch[key] = changes[key];
   }
-  await updateDoc(reference, patch);
-  return { ...documentValue<Workspace>(id, snapshot.data()), ...patch } as Workspace;
+  const { data, error } = await supabase.from("workspaces")
+    .update(toDatabase(patch))
+    .eq("profile_id", profileId)
+    .eq("id", id)
+    .select("*")
+    .maybeSingle();
+  return fromDatabase<Workspace>(requiredData(data, error, "Workspace not found."));
 }
 
 async function loadWorkspace(
-  collections: ReturnType<typeof profileCollections>,
+  profileId: string,
   id: string,
 ): Promise<Workspace & { nodes: SpatialNode[]; connections: NodeConnection[] }> {
-  const snapshot = await getDoc(doc(collections.workspaces, id));
-  if (!snapshot.exists()) throw new Error("Workspace not found.");
+  const { data, error } = await supabase.from("workspaces")
+    .select("*")
+    .eq("profile_id", profileId)
+    .eq("id", id)
+    .maybeSingle();
+  const workspace = fromDatabase<Workspace>(requiredData(data, error, "Workspace not found."));
   const [nodes, connections] = await Promise.all([
-    listNodes(collections.nodes, id),
-    listConnections(collections.connections, id),
+    listNodes(profileId, id),
+    listConnections(profileId, id),
   ]);
-  return { ...documentValue<Workspace>(id, snapshot.data()), nodes, connections };
+  return { ...workspace, nodes, connections };
 }
 
-async function listNodes(
-  nodes: ReturnType<typeof profileCollections>["nodes"],
-  workspaceId: string,
-): Promise<SpatialNode[]> {
-  const result = await getDocs(query(nodes, where("workspaceId", "==", workspaceId)));
-  return result.docs.map((item) => documentValue<SpatialNode>(item.id, item.data()))
-    .sort((left, right) => left.orderIndex - right.orderIndex);
+async function listNodes(profileId: string, workspaceId: string): Promise<SpatialNode[]> {
+  const { data, error } = await supabase.from("spatial_nodes")
+    .select("*")
+    .eq("profile_id", profileId)
+    .eq("workspace_id", workspaceId)
+    .order("order_index", { ascending: true });
+  const rows = requiredData(data, error, "Could not load cards.");
+  return rows.map((row) => fromDatabase<SpatialNode>(row));
 }
 
-async function listConnections(
-  connections: ReturnType<typeof profileCollections>["connections"],
-  workspaceId: string,
-): Promise<NodeConnection[]> {
-  const result = await getDocs(query(connections, where("workspaceId", "==", workspaceId)));
-  return result.docs.map((item) => documentValue<NodeConnection>(item.id, item.data()));
+async function listConnections(profileId: string, workspaceId: string): Promise<NodeConnection[]> {
+  const { data, error } = await supabase.from("connections")
+    .select("*")
+    .eq("profile_id", profileId)
+    .eq("workspace_id", workspaceId);
+  const rows = requiredData(data, error, "Could not load connections.");
+  return rows.map((row) => fromDatabase<NodeConnection>(row));
 }
 
-async function createNode(
-  nodes: ReturnType<typeof profileCollections>["nodes"],
-  workspaceId: string,
-  input: JsonRecord,
-): Promise<SpatialNode> {
-  const now = currentTime();
-  const reference = doc(nodes);
-  const data = nodeData(workspaceId, input, now);
-  await setDoc(reference, data);
-  return { ...data, id: reference.id };
+async function createNode(profileId: string, workspaceId: string, input: JsonRecord): Promise<SpatialNode> {
+  const node = {
+    id: newId(),
+    profileId,
+    ...nodeData(workspaceId, input),
+  };
+  const { error } = await supabase.from("spatial_nodes").insert(toDatabase(node));
+  checkError(error);
+  return node;
 }
 
 function nodeData(workspaceId: string, input: JsonRecord, now = currentTime()) {
@@ -308,142 +330,128 @@ function isNodeStatus(value: unknown): value is NodeStatus {
   return value === "unprocessed" || value === "active" || value === "completed" || value === "parked";
 }
 
-async function updateNode(
-  nodes: ReturnType<typeof profileCollections>["nodes"],
-  id: string,
-  changes: JsonRecord,
-): Promise<SpatialNode> {
-  const reference = doc(nodes, id);
-  const snapshot = await getDoc(reference);
-  if (!snapshot.exists()) throw new Error("Card not found.");
-  const allowed = ["type", "title", "content", "summary", "x", "y", "width", "height", "colorToken", "energyLevel", "status", "orderIndex"];
+async function updateNode(profileId: string, id: string, changes: JsonRecord): Promise<SpatialNode> {
   const patch: JsonRecord = { updatedAt: currentTime() };
-  for (const key of allowed) {
+  for (const key of ["type", "title", "content", "summary", "x", "y", "width", "height", "colorToken", "energyLevel", "status", "orderIndex"]) {
     if (key in changes) patch[key] = changes[key];
   }
-  await updateDoc(reference, patch);
-  return { ...documentValue<SpatialNode>(id, snapshot.data()), ...patch } as SpatialNode;
+  const { data, error } = await supabase.from("spatial_nodes")
+    .update(toDatabase(patch))
+    .eq("profile_id", profileId)
+    .eq("id", id)
+    .select("*")
+    .maybeSingle();
+  return fromDatabase<SpatialNode>(requiredData(data, error, "Card not found."));
 }
 
-async function batchUpdateNodes(
-  db: Firestore,
-  nodes: ReturnType<typeof profileCollections>["nodes"],
-  input: JsonRecord,
-): Promise<SpatialNode[]> {
+async function batchUpdateNodes(profileId: string, input: JsonRecord): Promise<SpatialNode[]> {
   if (!Array.isArray(input.nodes) || input.nodes.length < 1 || input.nodes.length > 500) {
     throw new Error("A batch must include between 1 and 500 card updates.");
   }
   const updates = input.nodes as Array<JsonRecord>;
-  const snapshots = await Promise.all(updates.map((entry) => {
-    const id = requiredString(entry.id, "Card id");
-    return getDoc(doc(nodes, id));
-  }));
-  if (snapshots.some((snapshot) => !snapshot.exists())) throw new Error("One or more cards were not found.");
-  const batch = writeBatch(db);
+  const ids = updates.map((entry) => requiredString(entry.id, "Card id"));
+  const { data, error } = await supabase.from("spatial_nodes")
+    .select("*")
+    .eq("profile_id", profileId)
+    .in("id", [...new Set(ids)]);
+  const existingRows = requiredData(data, error, "Could not load cards for update.");
+  const existing = new Map(existingRows.map((row) => [String(row.id), fromDatabase<SpatialNode>(row)]));
+  if (ids.some((id) => !existing.has(id))) throw new Error("One or more cards were not found.");
+
   const now = currentTime();
+  const writes = new Map<string, JsonRecord>();
   const results = updates.map((entry, index) => {
-    const id = requiredString(entry.id, "Card id");
+    const id = ids[index];
     const patch: JsonRecord = { updatedAt: now };
     for (const key of ["x", "y", "width", "height", "orderIndex"]) {
       if (key in entry) patch[key] = entry[key];
     }
-    batch.update(doc(nodes, id), patch);
-    return { ...documentValue<SpatialNode>(id, snapshots[index].data() ?? {}), ...patch } as SpatialNode;
+    writes.set(id, toDatabase({ ...existing.get(id), ...patch, profileId }));
+    return { ...existing.get(id), ...patch } as SpatialNode;
   });
-  await batch.commit();
+  const rows = [...writes.values()];
+  const { error: updateError } = await supabase.from("spatial_nodes").upsert(rows);
+  checkError(updateError);
   return results;
 }
 
-async function deleteNode(
-  collections: ReturnType<typeof profileCollections>,
-  id: string,
-): Promise<void> {
-  const reference = doc(collections.nodes, id);
-  const snapshot = await getDoc(reference);
-  if (!snapshot.exists()) throw new Error("Card not found.");
-  const workspaceId = String(snapshot.data().workspaceId);
-  const connections = await listConnections(collections.connections, workspaceId);
-  const related = connections.filter((connection) => connection.sourceNodeId === id || connection.targetNodeId === id);
-  const batch = writeBatch(getAppDatabase());
-  related.forEach((connection) => batch.delete(doc(collections.connections, connection.id)));
-  batch.delete(reference);
-  await batch.commit();
+async function deleteNode(profileId: string, id: string): Promise<void> {
+  const { data, error } = await supabase.from("spatial_nodes")
+    .delete()
+    .eq("profile_id", profileId)
+    .eq("id", id)
+    .select("id")
+    .maybeSingle();
+  requiredData(data, error, "Card not found.");
 }
 
 async function createConnection(
-  collections: ReturnType<typeof profileCollections>,
+  profileId: string,
   workspaceId: string,
   input: JsonRecord,
 ): Promise<NodeConnection> {
   const sourceNodeId = requiredString(input.sourceNodeId, "Source card");
   const targetNodeId = requiredString(input.targetNodeId, "Target card");
   if (sourceNodeId === targetNodeId) throw new Error("A card cannot connect to itself.");
-  const [source, target] = await Promise.all([
-    getDoc(doc(collections.nodes, sourceNodeId)),
-    getDoc(doc(collections.nodes, targetNodeId)),
-  ]);
-  if (!source.exists() || !target.exists() ||
-      source.data().workspaceId !== workspaceId || target.data().workspaceId !== workspaceId) {
-    throw new Error("Both connected cards must belong to this workspace.");
-  }
-  const reference = doc(collections.connections);
-  const data = {
+  const { data, error } = await supabase.from("spatial_nodes")
+    .select("id")
+    .eq("profile_id", profileId)
+    .eq("workspace_id", workspaceId)
+    .in("id", [sourceNodeId, targetNodeId]);
+  const nodes = requiredData(data, error, "Could not verify connected cards.");
+  if (nodes.length !== 2) throw new Error("Both connected cards must belong to this workspace.");
+
+  const connection = {
+    id: newId(),
+    profileId,
     workspaceId,
     sourceNodeId,
     targetNodeId,
     relationLabel: typeof input.relationLabel === "string" ? input.relationLabel : "related idea",
     createdAt: currentTime(),
   };
-  await setDoc(reference, data);
-  return { ...data, id: reference.id };
+  const { error: insertError } = await supabase.from("connections").insert(toDatabase(connection));
+  checkError(insertError);
+  return connection;
 }
 
-async function removeConnection(
-  connections: ReturnType<typeof profileCollections>["connections"],
-  workspaceId: string,
-  id: string | null,
-): Promise<void> {
+async function removeConnection(profileId: string, workspaceId: string, id: string | null): Promise<void> {
   if (!id) throw new Error("A connection id is required.");
-  const reference = doc(connections, id);
-  const snapshot = await getDoc(reference);
-  if (!snapshot.exists() || snapshot.data().workspaceId !== workspaceId) throw new Error("Connection not found.");
-  await deleteDoc(reference);
+  const { data, error } = await supabase.from("connections")
+    .delete()
+    .eq("profile_id", profileId)
+    .eq("workspace_id", workspaceId)
+    .eq("id", id)
+    .select("id")
+    .maybeSingle();
+  requiredData(data, error, "Connection not found.");
 }
 
-async function deleteWorkspace(
-  db: Firestore,
-  collections: ReturnType<typeof profileCollections>,
-  id: string,
-): Promise<void> {
-  const reference = doc(collections.workspaces, id);
-  if (!(await getDoc(reference)).exists()) throw new Error("Workspace not found.");
-  const [nodes, connections] = await Promise.all([
-    getDocs(query(collections.nodes, where("workspaceId", "==", id))),
-    getDocs(query(collections.connections, where("workspaceId", "==", id))),
-  ]);
-  await deleteDocuments(db, [...nodes.docs.map((item) => item.ref), ...connections.docs.map((item) => item.ref)]);
-  const sessions = await getDocs(collection(db, "localProfiles", collections.profileId, "workspaces", id, "sessions"));
-  for (const session of sessions.docs) {
-    const checkpoints = await getDocs(collection(session.ref, "checkpoints"));
-    await deleteDocuments(db, [...checkpoints.docs.map((item) => item.ref), session.ref]);
-  }
-  await deleteDoc(reference);
+async function deleteWorkspace(profileId: string, id: string): Promise<void> {
+  const { data, error } = await supabase.from("workspaces")
+    .delete()
+    .eq("profile_id", profileId)
+    .eq("id", id)
+    .select("id")
+    .maybeSingle();
+  requiredData(data, error, "Workspace not found.");
 }
 
-async function deleteDocuments(db: Firestore, references: Array<ReturnType<typeof doc>>): Promise<void> {
-  for (let start = 0; start < references.length; start += 450) {
-    const batch = writeBatch(db);
-    references.slice(start, start + 450).forEach((reference) => batch.delete(reference));
-    await batch.commit();
+async function insertNodes(rows: JsonRecord[]): Promise<void> {
+  for (let start = 0; start < rows.length; start += 450) {
+    const { error } = await supabase.from("spatial_nodes").insert(rows.slice(start, start + 450));
+    checkError(error);
   }
 }
 
-async function offloadLecture(
-  db: Firestore,
-  collections: ReturnType<typeof profileCollections>,
-  workspaceId: string,
-  input: JsonRecord,
-) {
+async function insertConnections(rows: JsonRecord[]): Promise<void> {
+  for (let start = 0; start < rows.length; start += 450) {
+    const { error } = await supabase.from("connections").insert(rows.slice(start, start + 450));
+    checkError(error);
+  }
+}
+
+async function offloadLecture(profileId: string, workspaceId: string, input: JsonRecord) {
   const text = requiredString(input.text, "Lecture text").slice(0, 40000);
   const units = text.replace(/\r/g, "")
     .split(/\n+|(?<=[.!?])\s+/)
@@ -469,59 +477,61 @@ async function offloadLecture(
   }
   const action = sourceUnits.find((unit) => /\b(try|practice|review|compare|calculate|write|read|identify|explain|create|solve)\b/i.test(unit));
   if (action) plan.push({ type: "task_microstep", title: "One small next step", content: action, summary: summarize(action) });
-  const existing = await listNodes(collections.nodes, workspaceId);
+  const existing = await listNodes(profileId, workspaceId);
   const startIndex = existing.reduce((maximum, node) => Math.max(maximum, node.orderIndex), -1) + 1;
   const now = currentTime();
-  const batch = writeBatch(db);
-  const nodes = plan.map((item, index) => {
-    const reference = doc(collections.nodes);
-    const data = {
-      ...nodeData(workspaceId, {
-        ...item,
-        x: 80 + (index % 3) * 340,
-        y: 80 + Math.floor(index / 3) * 240,
-        width: 280,
-        height: 180,
-        colorToken: item.type === "concept" ? "sky" : item.type === "task_microstep" ? "peach" : "lavender",
-        energyLevel: item.type === "task_microstep" ? "low" : "medium",
-        orderIndex: startIndex + index,
-      }, now),
-    };
-    batch.set(reference, data);
-    return { ...data, id: reference.id };
-  });
+  const nodes = plan.map((item, index) => ({
+    id: newId(),
+    profileId,
+    ...nodeData(workspaceId, {
+      ...item,
+      x: 80 + (index % 3) * 340,
+      y: 80 + Math.floor(index / 3) * 240,
+      width: 280,
+      height: 180,
+      colorToken: item.type === "concept" ? "sky" : item.type === "task_microstep" ? "peach" : "lavender",
+      energyLevel: item.type === "task_microstep" ? "low" : "medium",
+      orderIndex: startIndex + index,
+    }, now),
+  }));
+  await insertNodes(nodes.map((node) => toDatabase(node)));
+
   const connections: NodeConnection[] = [];
   for (let index = 0; index < firstChunkCount - 1; index += 1) {
-    connections.push(addOffloadConnection(batch, collections.connections, workspaceId, nodes[index].id, nodes[index + 1].id, "builds on", now));
+    connections.push(addOffloadConnection(profileId, workspaceId, nodes[index].id, nodes[index + 1].id, "builds on", now));
   }
   for (let index = firstChunkCount; index < nodes.length; index += 1) {
-    if (firstChunkCount > 0) connections.push(addOffloadConnection(batch, collections.connections, workspaceId, nodes[0].id, nodes[index].id, "related idea", now));
+    if (firstChunkCount > 0) connections.push(addOffloadConnection(profileId, workspaceId, nodes[0].id, nodes[index].id, "related idea", now));
   }
-  await batch.commit();
-  return { nodes, connections, source: "deterministic", ...(input.useLlm ? { fallbackReason: "AI processing is not configured in the Firebase client." } : {}) };
+  await insertConnections(connections.map((connection) => toDatabase(connection)));
+  return {
+    nodes,
+    connections,
+    source: "deterministic",
+    ...(input.useLlm ? { fallbackReason: "AI processing is not configured in this client." } : {}),
+  };
 }
 
 function addOffloadConnection(
-  batch: WriteBatch,
-  collectionRef: ReturnType<typeof profileCollections>["connections"],
+  profileId: string,
   workspaceId: string,
   sourceNodeId: string,
   targetNodeId: string,
   relationLabel: string,
   createdAt: string,
-): NodeConnection {
-  const reference = doc(collectionRef);
-  const data = { workspaceId, sourceNodeId, targetNodeId, relationLabel, createdAt };
-  batch.set(reference, data);
-  return { ...data, id: reference.id };
+): NodeConnection & { profileId: string; createdAt: string } {
+  return {
+    id: newId(),
+    profileId,
+    workspaceId,
+    sourceNodeId,
+    targetNodeId,
+    relationLabel,
+    createdAt,
+  };
 }
 
-async function offloadSchedule(
-  db: Firestore,
-  collections: ReturnType<typeof profileCollections>,
-  workspaceId: string,
-  input: JsonRecord,
-) {
+async function offloadSchedule(profileId: string, workspaceId: string, input: JsonRecord) {
   const text = typeof input.text === "string" ? input.text : "";
   const parsed = Array.isArray(input.blocks) && input.blocks.length ? input.blocks as JsonRecord[] : parseSchedule(text);
   if (!parsed.length) throw new Error("No schedule blocks could be identified.");
@@ -552,19 +562,17 @@ async function offloadSchedule(
       });
     }
   });
-  const existing = await listNodes(collections.nodes, workspaceId);
+  const existing = await listNodes(profileId, workspaceId);
   const startIndex = existing.reduce((maximum, node) => Math.max(maximum, node.orderIndex), -1) + 1;
   const now = currentTime();
-  const batch = writeBatch(db);
-  const nodes = drafts.map((draft, index) => {
-    const reference = doc(collections.nodes);
-    const data = nodeData(workspaceId, {
+  const nodes = drafts.map((draft, index) => ({
+    id: newId(),
+    profileId,
+    ...nodeData(workspaceId, {
       ...draft, type: "schedule_block", width: 280, height: 170, orderIndex: startIndex + index,
-    }, now);
-    batch.set(reference, data);
-    return { ...data, id: reference.id };
-  });
-  await batch.commit();
+    }, now),
+  }));
+  await insertNodes(nodes.map((node) => toDatabase(node)));
   return {
     nodes,
     recommendations: [
@@ -613,17 +621,13 @@ function energyColor(energy: string): string {
   return energy === "low" ? "mint" : energy === "high" ? "peach" : "lavender";
 }
 
-async function dictate(
-  nodes: ReturnType<typeof profileCollections>["nodes"],
-  workspaceId: string,
-  input: JsonRecord,
-): Promise<SpatialNode> {
+async function dictate(profileId: string, workspaceId: string, input: JsonRecord): Promise<SpatialNode> {
   const text = requiredString(input.text, "Dictation text").replace(/\s+/g, " ").trim();
-  const current = await listNodes(nodes, workspaceId);
+  const current = await listNodes(profileId, workspaceId);
   const index = current.reduce((maximum, node) => Math.max(maximum, node.orderIndex), -1) + 1;
   const firstSentence = text.split(/[.!?]/)[0]?.trim() ?? "Voice note";
   const title = typeof input.title === "string" ? input.title : firstSentence.length > 80 ? `${firstSentence.slice(0, 77)}...` : firstSentence || "Voice note";
-  return createNode(nodes, workspaceId, {
+  return createNode(profileId, workspaceId, {
     type: "voice_note",
     title,
     content: text,
@@ -654,17 +658,14 @@ function parseVoiceCommand(text: string) {
   return { type: "unknown", recognizedText: normalized };
 }
 
-async function recordBiometrics(
-  readings: ReturnType<typeof profileCollections>["biometrics"],
-  workspaceId: string,
-  input: JsonRecord,
-) {
+async function recordBiometrics(profileId: string, workspaceId: string, input: JsonRecord) {
   const level = input.cognitiveLoadLevel;
   if (level !== "calm" && level !== "focused" && level !== "high_load" && level !== "low_energy") {
     throw new Error("Choose a supported check-in state.");
   }
-  const reference = doc(readings);
   const reading = {
+    id: newId(),
+    profileId,
     workspaceId,
     source: input.source === "simulated" || input.source === "wearable_ble" ? input.source : "self_report",
     ...(typeof input.heartRate === "number" ? { heartRate: input.heartRate } : {}),
@@ -673,14 +674,18 @@ async function recordBiometrics(
     cognitiveLoadLevel: level as CognitiveLoad,
     recordedAt: typeof input.recordedAt === "string" ? input.recordedAt : currentTime(),
   };
-  await setDoc(reference, reading);
-  const recent = await getDocs(query(readings, where("workspaceId", "==", workspaceId), limit(100)));
-  const cutoff = Date.now() - 30 * 60 * 1000;
-  const levels = recent.docs
-    .map((item) => item.data())
-    .filter((item) => Date.parse(String(item.recordedAt)) >= cutoff)
+  const { error: insertError } = await supabase.from("biometric_readings").insert(toDatabase(reading));
+  checkError(insertError);
+  const { data, error } = await supabase.from("biometric_readings")
+    .select("*")
+    .eq("profile_id", profileId)
+    .eq("workspace_id", workspaceId)
+    .limit(100);
+  const recent = requiredData(data, error, "Could not load recent check-ins.")
+    .map((row) => fromDatabase<JsonRecord>(row))
+    .filter((item) => Date.parse(String(item.recordedAt)) >= Date.now() - 30 * 60 * 1000)
     .map((item) => item.cognitiveLoadLevel as CognitiveLoad);
-  return { reading: { ...reading, id: reference.id }, recommendations: recommendationsFor(levels) };
+  return { reading, recommendations: recommendationsFor(recent) };
 }
 
 function recommendationsFor(levels: CognitiveLoad[]) {
@@ -700,82 +705,107 @@ function recommendationsFor(levels: CognitiveLoad[]) {
   return recommendations;
 }
 
-async function createCheckpoint(
-  db: Firestore,
-  collections: ReturnType<typeof profileCollections>,
-  workspaceId: string,
-  input: JsonRecord,
-) {
-  const workspace = await getDoc(doc(collections.workspaces, workspaceId));
-  if (!workspace.exists()) throw new Error("Workspace not found.");
-  const sessions = collection(db, "localProfiles", collections.profileId, "workspaces", workspaceId, "sessions");
-  const activeSessions = await getDocs(query(sessions, where("endedAt", "==", null), limit(1)));
+async function createCheckpoint(profileId: string, workspaceId: string, input: JsonRecord) {
+  const { data: workspaceData, error: workspaceError } = await supabase.from("workspaces")
+    .select("id")
+    .eq("profile_id", profileId)
+    .eq("id", workspaceId)
+    .maybeSingle();
+  requiredData(workspaceData, workspaceError, "Workspace not found.");
+
+  const { data: activeData, error: activeError } = await supabase.from("study_sessions")
+    .select("*")
+    .eq("profile_id", profileId)
+    .eq("workspace_id", workspaceId)
+    .is("ended_at", null)
+    .order("started_at", { ascending: true })
+    .limit(1);
+  const activeSessions = requiredData(activeData, activeError, "Could not load study sessions.");
   let sessionId: string;
   let mode: string;
-  if (activeSessions.empty) {
-    const session = doc(sessions);
+  if (activeSessions.length === 0) {
     mode = typeof input.mode === "string" ? input.mode : "brain_dump";
-    await setDoc(session, { mode, startedAt: currentTime(), endedAt: null });
-    sessionId = session.id;
+    sessionId = newId();
+    const { error } = await supabase.from("study_sessions").insert(toDatabase({
+      id: sessionId,
+      profileId,
+      workspaceId,
+      mode,
+      startedAt: currentTime(),
+      endedAt: null,
+    }));
+    checkError(error);
   } else {
-    const session = activeSessions.docs[0];
-    sessionId = session.id;
-    mode = String(session.data().mode ?? "brain_dump");
+    const session = fromDatabase<JsonRecord>(activeSessions[0]);
+    sessionId = String(session.id);
+    mode = String(session.mode ?? "brain_dump");
   }
+
   const [nodes, connections] = await Promise.all([
-    listNodes(collections.nodes, workspaceId),
-    listConnections(collections.connections, workspaceId),
+    listNodes(profileId, workspaceId),
+    listConnections(profileId, workspaceId),
   ]);
-  const checkpointCollection = collection(sessions, sessionId, "checkpoints");
-  const previous = await getDocs(query(checkpointCollection, orderBy("checkpointIndex", "desc"), limit(1)));
-  const checkpointIndex = previous.empty ? 0 : Number(previous.docs[0].data().checkpointIndex) + 1;
+  const { data: previousData, error: previousError } = await supabase.from("session_checkpoints")
+    .select("checkpoint_index")
+    .eq("profile_id", profileId)
+    .eq("session_id", sessionId)
+    .order("checkpoint_index", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  checkError(previousError);
+  const checkpointIndex = previousData ? Number(previousData.checkpoint_index) + 1 : 0;
   const checkpoint = { createdAt: currentTime(), nodes, connections };
-  await setDoc(doc(checkpointCollection, String(checkpointIndex)), { checkpointIndex, snapshot: checkpoint });
+  const { error: checkpointError } = await supabase.from("session_checkpoints").insert(toDatabase({
+    profileId,
+    sessionId,
+    checkpointIndex,
+    snapshot: checkpoint,
+  }));
+  checkError(checkpointError);
   return { sessionId, checkpointIndex, checkpoint, mode } satisfies Checkpoint & { checkpoint: unknown };
 }
 
-async function restoreCheckpoint(
-  db: Firestore,
-  collections: ReturnType<typeof profileCollections>,
-  workspaceId: string,
-  input: JsonRecord,
-) {
+async function restoreCheckpoint(profileId: string, workspaceId: string, input: JsonRecord) {
   const sessionId = requiredString(input.sessionId, "Session id");
   const checkpointIndex = Number(input.checkpointIndex);
   if (!Number.isInteger(checkpointIndex) || checkpointIndex < 0) throw new Error("Checkpoint index is invalid.");
-  const checkpointReference = doc(
-    db,
-    "localProfiles", collections.profileId, "workspaces", workspaceId, "sessions", sessionId, "checkpoints", String(checkpointIndex),
-  );
-  const checkpoint = await getDoc(checkpointReference);
-  if (!checkpoint.exists()) throw new Error("Checkpoint not found.");
-  const snapshot = checkpoint.data().snapshot as { nodes?: SpatialNode[]; connections?: NodeConnection[] } | undefined;
+
+  const { data: sessionData, error: sessionError } = await supabase.from("study_sessions")
+    .select("id")
+    .eq("profile_id", profileId)
+    .eq("workspace_id", workspaceId)
+    .eq("id", sessionId)
+    .maybeSingle();
+  requiredData(sessionData, sessionError, "Checkpoint not found.");
+  const { data, error } = await supabase.from("session_checkpoints")
+    .select("snapshot")
+    .eq("profile_id", profileId)
+    .eq("session_id", sessionId)
+    .eq("checkpoint_index", checkpointIndex)
+    .maybeSingle();
+  const checkpoint = requiredData(data, error, "Checkpoint not found.");
+  const snapshot = checkpoint.snapshot as { nodes?: SpatialNode[]; connections?: NodeConnection[] } | undefined;
   if (!snapshot || !Array.isArray(snapshot.nodes) || !Array.isArray(snapshot.connections) ||
       snapshot.nodes.some((node) => node.workspaceId !== workspaceId) ||
       snapshot.connections.some((edge) => edge.workspaceId !== workspaceId)) {
     throw new Error("Stored checkpoint data is invalid.");
   }
-  const [existingNodes, existingConnections] = await Promise.all([
-    getDocs(query(collections.nodes, where("workspaceId", "==", workspaceId))),
-    getDocs(query(collections.connections, where("workspaceId", "==", workspaceId))),
-  ]);
-  await deleteDocuments(db, [...existingNodes.docs.map((item) => item.ref), ...existingConnections.docs.map((item) => item.ref)]);
-  const writes: Array<{ reference: ReturnType<typeof doc>; data: JsonRecord }> = [];
-  for (const node of snapshot.nodes) {
-    const { id, ...data } = node;
-    if (!id) throw new Error("Stored checkpoint contains a card without an id.");
-    writes.push({ reference: doc(collections.nodes, id), data: data as JsonRecord });
-  }
-  for (const connection of snapshot.connections) {
-    const { id, ...data } = connection;
-    if (!id) throw new Error("Stored checkpoint contains a connection without an id.");
-    writes.push({ reference: doc(collections.connections, id), data: data as JsonRecord });
-  }
-  for (let start = 0; start < writes.length; start += 450) {
-    const batch = writeBatch(db);
-    writes.slice(start, start + 450).forEach(({ reference, data }) => batch.set(reference, data));
-    await batch.commit();
-  }
+
+  const { error: connectionDeleteError } = await supabase.from("connections")
+    .delete()
+    .eq("profile_id", profileId)
+    .eq("workspace_id", workspaceId);
+  checkError(connectionDeleteError);
+  const { error: nodeDeleteError } = await supabase.from("spatial_nodes")
+    .delete()
+    .eq("profile_id", profileId)
+    .eq("workspace_id", workspaceId);
+  checkError(nodeDeleteError);
+
+  const nodeRows = snapshot.nodes.map((node) => toDatabase({ ...node, profileId }));
+  const connectionRows = snapshot.connections.map((connection) => toDatabase({ ...connection, profileId }));
+  await insertNodes(nodeRows);
+  await insertConnections(connectionRows);
   return {
     restoredNodeCount: snapshot.nodes.length,
     restoredConnectionCount: snapshot.connections.length,
