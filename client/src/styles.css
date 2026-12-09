@@ -1,16 +1,22 @@
 :root {
-  font-family: "DM Sans", "Segoe UI", sans-serif;
-  color: #363735;
-  background: #f5f4ef;
+  font-family: "Figtree", "Segoe UI", sans-serif;
+  color: var(--ink);
+  background: var(--haze);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   --font-scale: 1;
   --line-height: 1.65;
   --letter-spacing: 0px;
-  --ink: #363735;
+  --glow: #03f8fc;
+  --mist: #dba4f5;
+  --ink: #1d1530;
+  --haze: #faf6fd;
+  --dusk: #6b5a86;
+  --hairline: #e6dcf0;
+  --gradient-aura: linear-gradient(135deg, #03f8fc 0%, #dba4f5 100%);
   --muted: #898985;
   --quiet: #a4a39e;
-  --line: #eae8e1;
+  --line: var(--hairline);
   --paper: #fbfaf6;
   --sage: #738171;
   --sage-dark: #566756;
@@ -21,7 +27,21 @@
   --blue: #e9eff3;
 }
 
+:root[data-palette="soft"] {
+  --glow: #03f8fc;
+  --mist: #dba4f5;
+  --ink: #1d1530;
+  --haze: #faf6fd;
+  --dusk: #6b5a86;
+  --hairline: #e6dcf0;
+  --gradient-aura: linear-gradient(135deg, #03f8fc 0%, #dba4f5 100%);
+  color: var(--ink);
+  background: var(--haze);
+}
+
 :root[data-palette="warm"] {
+  --ink: #363735;
+  --haze: #f5f4ef;
   --sage: #9a7051;
   --sage-dark: #77543e;
   --lilac: #f3eae5;
@@ -34,6 +54,7 @@
 
 :root[data-palette="high-contrast"] {
   --ink: #242624;
+  --haze: #f5f4ef;
   --muted: #60615e;
   --line: #cecec7;
   --sage: #53664e;
@@ -66,7 +87,7 @@ button { color: inherit; }
 button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline: 3px solid #a798bc; outline-offset: 3px; }
 button:disabled { opacity: .58; cursor: not-allowed !important; }
 ::selection { background: #e4dbea; }
-.app-shell { display: flex; min-height: 100vh; background: #f5f4ef; }
+.app-shell { display: flex; min-height: 100vh; background: var(--haze); }
 .left-sidebar { width: 244px; flex: 0 0 244px; padding: 22px 15px 15px; border-right: 1px solid #e8e7e0; background: #f8f7f2; display: flex; flex-direction: column; min-height: 100vh; z-index: 3; }
 .brand-lockup { border: 0; background: none; display: flex; align-items: center; gap: 10px; text-align: left; padding: 0 5px 25px; cursor: pointer; }
 .brand-mark { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 12px; color: #647563; background: #e7ece5; }
