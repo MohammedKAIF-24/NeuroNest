@@ -1002,9 +1002,9 @@ function App() {
 
   return <main className="app-shell">
     <aside className="left-sidebar">
-      <button className="brand-lockup" onClick={() => setPage("board")} aria-label="neuro-nest home">
+      <button className="brand-lockup" onClick={() => setPage("board")} aria-label="NeuroNest home">
         <span className="brand-mark"><Sprout size={20} /></span>
-        <span><strong>neuro-</strong><small>nest</small></span>
+        <span><strong>Neuro</strong><small>Nest</small></span>
       </button>
       <div className="workspace-picker">
         <span className="workspace-avatar">P</span>
