@@ -14,14 +14,18 @@ import type {
 
 type Page = "board" | "sessions" | "preferences";
 type Dialog = "lecture" | "schedule" | "card" | null;
-type RecognitionEvent = { results: ArrayLike<ArrayLike<{ transcript: string }>> };
+type RecognitionResult = ArrayLike<{ transcript: string }> & { isFinal?: boolean };
+type RecognitionEvent = { resultIndex: number; results: ArrayLike<RecognitionResult> };
+type RecognitionErrorEvent = { error: string };
+type RecognitionStopReason = "pause" | "manual" | "error" | "unmount" | "discard" | null;
+type DictationTarget = "board" | "session";
 type Recognition = {
   lang: string;
   continuous: boolean;
   interimResults: boolean;
   onresult: ((event: RecognitionEvent) => void) | null;
   onend: (() => void) | null;
-  onerror: (() => void) | null;
+  onerror: ((event: RecognitionErrorEvent) => void) | null;
   start: () => void;
   stop: () => void;
 };
@@ -141,6 +145,8 @@ function App() {
   const [listening, setListening] = useState(false);
   const [dictationMode, setDictationMode] = useState(false);
   const [heardText, setHeardText] = useState("");
+  const [voiceReviewOpen, setVoiceReviewOpen] = useState(false);
+  const [dictationTarget, setDictationTarget] = useState<DictationTarget>("board");
   const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraDemo, setCameraDemo] = useState("Camera is off — your space stays yours.");
@@ -155,6 +161,12 @@ function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const recognitionRef = useRef<Recognition | null>(null);
+  const transcriptRef = useRef("");
+  const finalSegmentsRef = useRef<string[]>([]);
+  const speechBaseTextRef = useRef("");
+  const speechPauseTimerRef = useRef<number | null>(null);
+  const dictationTargetRef = useRef<DictationTarget>("board");
+  const recognitionStopReasonRef = useRef<RecognitionStopReason>(null);
   const panPointerRef = useRef<{ id: number; x: number; y: number } | null>(null);
   const dragRef = useRef<{ id: string; x: number; y: number; nodeX: number; nodeY: number } | null>(null);
   const latestNodesRef = useRef(nodes);
@@ -237,6 +249,8 @@ function App() {
 
   useEffect(() => () => {
     window.speechSynthesis?.cancel();
+    if (speechPauseTimerRef.current !== null) window.clearTimeout(speechPauseTimerRef.current);
+    recognitionStopReasonRef.current = "unmount";
     recognitionRef.current?.stop();
   }, []);
 
@@ -578,11 +592,18 @@ function App() {
     if (!workspace || !text.trim()) return;
     setHeardText(text);
     if (isDictation) {
+      setBusy(true);
       try {
         const result = await post<{ node: SpatialNode }>(`/workspaces/${workspace.id}/voice/dictate`, { text });
         setNodes((current) => [...current, result.node]);
+        setVoiceReviewOpen(false);
+        setDictationMode(false);
+        transcriptRef.current = "";
+        finalSegmentsRef.current = [];
+        speechBaseTextRef.current = "";
         announce("Voice thought caught and added to your board.");
       } catch (cause) { setError(messageOf(cause)); }
+      finally { setBusy(false); }
       return;
     }
     try {
@@ -622,10 +643,34 @@ function App() {
     } catch (cause) { setError(messageOf(cause)); }
   }
 
+  function clearSpeechPauseTimer() {
+    if (speechPauseTimerRef.current !== null) {
+      window.clearTimeout(speechPauseTimerRef.current);
+      speechPauseTimerRef.current = null;
+    }
+  }
+
+  function stopRecognition(reason: Exclude<RecognitionStopReason, null>) {
+    clearSpeechPauseTimer();
+    recognitionStopReasonRef.current = reason;
+    recognitionRef.current?.stop();
+  }
+
+  function discardThought() {
+    if (listening) stopRecognition("discard");
+    else clearSpeechPauseTimer();
+    transcriptRef.current = "";
+    finalSegmentsRef.current = [];
+    speechBaseTextRef.current = "";
+    setHeardText("");
+    if (dictationTargetRef.current === "session") setSessionNotes("");
+    setVoiceReviewOpen(false);
+    setDictationMode(false);
+  }
+
   function toggleListening(isDictation: boolean) {
     if (listening) {
-      recognitionRef.current?.stop();
-      setListening(false);
+      stopRecognition("manual");
       return;
     }
     if (!isDictation && !preferences.voiceCommandsEnabled) {
@@ -637,30 +682,80 @@ function App() {
       setError("Speech recognition is not available in this browser. You can still add a written note.");
       return;
     }
+    const target: DictationTarget = page === "sessions" ? "session" : "board";
     const recognition = new SpeechRecognition();
     recognition.lang = navigator.language;
-    recognition.continuous = false;
+    recognition.continuous = true;
     recognition.interimResults = true;
-    let finalText = "";
+    const startingText = isDictation && target === "session" ? sessionNotes.trim() : "";
+    dictationTargetRef.current = target;
+    setDictationTarget(target);
+    setDictationMode(isDictation);
+    setVoiceReviewOpen(isDictation && target === "board");
+    speechBaseTextRef.current = startingText;
+    transcriptRef.current = startingText;
+    finalSegmentsRef.current = [];
+    recognitionStopReasonRef.current = null;
+    setHeardText(startingText);
     recognition.onresult = (event) => {
       let interim = "";
-      for (let index = 0; index < event.results.length; index += 1) {
-        const phrase = event.results[index][0]?.transcript ?? "";
-        if ((event.results[index] as ArrayLike<{ transcript: string }> & { isFinal?: boolean }).isFinal) finalText += phrase;
-        else interim += phrase;
+      for (let index = event.resultIndex; index < event.results.length; index += 1) {
+        const result = event.results[index];
+        const phrase = result[0]?.transcript?.trim() ?? "";
+        if (result.isFinal) finalSegmentsRef.current[index] = phrase;
+        else if (phrase) interim += `${phrase} `;
       }
-      setHeardText(finalText || interim);
+      const finalText = finalSegmentsRef.current.filter(Boolean).join(" ");
+      const transcript = [speechBaseTextRef.current, finalText, interim.trim()]
+        .filter(Boolean)
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim();
+      transcriptRef.current = transcript;
+      setHeardText(transcript);
+      if (isDictation && target === "session") setSessionNotes(transcript);
+      clearSpeechPauseTimer();
+      speechPauseTimerRef.current = window.setTimeout(() => stopRecognition("pause"), 1500);
     };
     recognition.onend = () => {
+      if (recognitionRef.current !== recognition) return;
+      recognitionRef.current = null;
+      clearSpeechPauseTimer();
+      const reason = recognitionStopReasonRef.current ?? "pause";
+      recognitionStopReasonRef.current = null;
       setListening(false);
-      if (finalText.trim()) void processVoice(finalText, isDictation);
+      if (reason === "unmount" || reason === "discard") return;
+      const transcript = transcriptRef.current.trim();
+      transcriptRef.current = transcript;
+      setHeardText(transcript);
+      if (isDictation) {
+        if (target === "session") setSessionNotes(transcript);
+        else setVoiceReviewOpen(true);
+      } else if (reason !== "error" && transcript) {
+        void processVoice(transcript, false);
+      }
     };
-    recognition.onerror = () => { setListening(false); setError("Microphone listening stopped. Check browser permission and try again."); };
+    recognition.onerror = (event) => {
+      if (recognitionStopReasonRef.current === "manual" || recognitionStopReasonRef.current === "pause" ||
+          recognitionStopReasonRef.current === "unmount" || recognitionStopReasonRef.current === "discard") return;
+      const messages: Record<string, string> = {
+        "not-allowed": "Microphone access is blocked. Allow it in your browser's site settings.",
+        "no-speech": "I didn't hear anything. Try again.",
+        network: "Speech recognition couldn't reach its service. Brave often blocks this. Try Chrome or Edge.",
+      };
+      setError(messages[event.error] ?? "Speech recognition stopped. Check your microphone settings and try again.");
+      clearSpeechPauseTimer();
+      recognitionStopReasonRef.current = "error";
+    };
     recognitionRef.current = recognition;
-    setDictationMode(isDictation);
-    setHeardText("");
     setListening(true);
-    recognition.start();
+    try {
+      recognition.start();
+    } catch (cause) {
+      recognitionRef.current = null;
+      setListening(false);
+      setError(messageOf(cause));
+    }
   }
 
   function handleBoardPointerDown(event: React.PointerEvent<HTMLDivElement>) {
@@ -880,10 +975,14 @@ function App() {
           <span className="session-big-icon"><ActiveIcon size={25} /></span>
           <h2>{sessionMode === "brain_dump" ? "What’s taking up space?" : sessionMode === "concept_cluster" ? "What feels connected?" : sessionMode === "micro_steps" ? "What would a gentler first step be?" : "Which idea feels ready to revisit?"}</h2>
           <p>Write in fragments, make a list, or just leave yourself a small reminder. You don't need to make it neat.</p>
-          <label className="sr-only" htmlFor="session-notes">Write a thought</label>
-          <textarea id="session-notes" className="session-textarea" placeholder="Let it land here, just as it is…" value={sessionNotes} onChange={(event) => setSessionNotes(event.target.value)} />
+          <label className="sr-only" htmlFor="session-notes">Your thought</label>
+          <textarea id="session-notes" className="session-textarea" placeholder="Let it land here, just as it is…" value={sessionNotes} onChange={(event) => {
+            setSessionNotes(event.target.value);
+            if (dictationTargetRef.current === "session") transcriptRef.current = event.target.value;
+          }} />
           <div className="session-actions">
             <button className="button button-quiet" onClick={() => toggleListening(true)}><Mic size={15} /> Say a thought</button>
+            {sessionNotes.trim() && <button className="button button-quiet" onClick={discardThought} disabled={busy}>Discard</button>}
             <button className="button button-soft" onClick={() => void saveSessionNote()} disabled={!sessionNotes.trim() || busy}><Save size={15} /> Keep this thought</button>
           </div>
           <div className="session-footer"><ShieldCheck size={14} /> Nothing is timed or scored. This is your space.</div>
@@ -1087,7 +1186,23 @@ function App() {
     </div>}
     {error && <div className="toast toast-error" role="alert"><span>{error}</span><button onClick={() => setError("")} aria-label="Dismiss error"><X size={15} /></button></div>}
     {!error && notice && <div className="toast toast-success" role="status"><Check size={15} /><span>{notice}</span></div>}
-    {listening && <div className="listening-bar"><span className="listening-pulse"><Mic size={17} /></span><div><strong>{dictationMode ? "Listening for a thought…" : "Listening for a voice command…"}</strong><span>{heardText || "Your microphone is on only while you speak."}</span></div><button className="button button-quiet" onClick={() => toggleListening(false)}><MicOff size={15} /> Stop</button></div>}
+    {dictationMode && dictationTarget === "board" && voiceReviewOpen && <section className="voice-review-panel" aria-labelledby="voice-review-title">
+      <div className="voice-review-heading"><strong id="voice-review-title">Say a thought</strong>{listening && <span>Listening…</span>}</div>
+      <label htmlFor="voice-review-text">Your thought</label>
+      <textarea id="voice-review-text" value={heardText} onChange={(event) => {
+        transcriptRef.current = event.target.value;
+        setHeardText(event.target.value);
+      }} placeholder="Speak or edit your thought here…" />
+      <div className="voice-review-actions">
+        {listening
+          ? <button className="button button-quiet" onClick={() => stopRecognition("manual")}><MicOff size={15} /> Stop</button>
+          : <>
+            <button className="button button-primary" onClick={() => void processVoice(transcriptRef.current.trim(), true)} disabled={!heardText.trim() || busy}>Post card</button>
+            <button className="button button-quiet" onClick={discardThought}>Discard</button>
+          </>}
+      </div>
+    </section>}
+    {listening && (!dictationMode || dictationTarget === "session") && <div className="listening-bar"><span className="listening-pulse"><Mic size={17} /></span><div><strong>{dictationMode ? "Listening for a thought…" : "Listening for a voice command…"}</strong><span>{heardText || "Your microphone is on only while you speak."}</span></div><button className="button button-quiet" onClick={() => stopRecognition("manual")}><MicOff size={15} /> Stop</button></div>}
   </main>;
 }
 
