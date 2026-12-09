@@ -879,13 +879,16 @@ function App() {
   }
 
   function renderBoard() {
+    const emptyState = filter === "schedule_block" && !nodes.some((node) => node.type === "schedule_block")
+      ? "planner"
+      : nodes.length === 0 ? "board" : "filtered";
     return (
       <section className="board-panel" aria-label="Spatial idea board">
         <div className="board-heading">
           <div>
-            <div className="eyebrow"><span className="eyebrow-dot" /> YOUR THOUGHTS, SPREAD OUT</div>
-            <h1>A little room to think.</h1>
-            <p>Move an idea. Link two thoughts. Leave the rest for later.</p>
+            <div className="eyebrow"><span className="eyebrow-dot" /> {filter === "schedule_block" ? "A flexible plan" : "YOUR THOUGHTS, SPREAD OUT"}</div>
+            <h1>{filter === "schedule_block" ? "A plan that can bend." : "A little room to think."}</h1>
+            <p>{filter === "schedule_block" ? "Add flexible blocks as gentle anchors, not deadlines." : "Move an idea. Link two thoughts. Leave the rest for later."}</p>
           </div>
           <div className="board-heading-actions">
             <button className="button button-quiet" onClick={restorePrevious} disabled={!checkpoints.length || busy} title="Restore last checkpoint (Ctrl/Cmd + Z)"><Undo2 size={16} /> Undo</button>
@@ -985,9 +988,24 @@ function App() {
                 </div>
               </article>;
             })}
-            {visibleNodes.length === 0 && <div className="canvas-empty"><Search size={20} /><strong>No thoughts here yet.</strong><span>Try another filter or make a fresh card.</span></div>}
             <button className="canvas-add" style={{ left: 1110, top: 170 }} onClick={() => setDialog("card")}><Plus size={15} /> another thought</button>
           </div>
+          {visibleNodes.length === 0 && <div className="canvas-empty-overlay">
+            <section className="canvas-empty" role="region" aria-labelledby="canvas-empty-heading">
+              <strong id="canvas-empty-heading">{emptyState === "planner" ? "Your plan is open." : emptyState === "board" ? "Your board is empty." : "No cards match this view."}</strong>
+              <span>{emptyState === "planner" ? "Add a flexible block as a gentle anchor, not a deadline." : emptyState === "board" ? "Capture a thought, or start with a few examples." : "Show all cards to clear the current search and filter."}</span>
+              <div className="canvas-empty-actions">
+                {emptyState === "planner"
+                  ? <button className="button button-primary" onClick={() => setDialog("schedule")}><Plus size={15} /> Add a block</button>
+                  : emptyState === "board"
+                    ? <>
+                      <button className="button button-quiet" onClick={() => toggleListening(true)}><Mic size={15} /> Say a thought</button>
+                      {renderDemoCardsButton()}
+                    </>
+                    : <button className="button button-quiet" onClick={() => { setFilter("all"); setSearch(""); }}>Show all cards</button>}
+              </div>
+            </section>
+          </div>}
           <div className="canvas-compass"><Move size={13} /> Drag anywhere to explore</div>
         </div>
         <div className="board-footnote"><span><span className="status-dot" /> Saved as you go</span><span><LockKeyhole size={13} /> Your notes stay in your workspace</span><span>{completedCount} of {nodes.length} thoughts gently finished</span></div>
@@ -1025,6 +1043,7 @@ function App() {
           <span className="session-big-icon"><ActiveIcon size={25} /></span>
           <h2>{sessionMode === "brain_dump" ? "What’s taking up space?" : sessionMode === "concept_cluster" ? "What feels connected?" : sessionMode === "micro_steps" ? "What would a gentler first step be?" : "Which idea feels ready to revisit?"}</h2>
           <p>Write in fragments, make a list, or just leave yourself a small reminder. You don't need to make it neat.</p>
+          <p className="session-save-hint">Keep this thought will save it as a card on your idea board.</p>
           <label className="sr-only" htmlFor="session-notes">Your thought</label>
           <textarea id="session-notes" className="session-textarea" placeholder="Let it land here, just as it is…" value={sessionNotes} onChange={(event) => {
             setSessionNotes(event.target.value);
@@ -1166,9 +1185,9 @@ function App() {
       </div>
       <div className="side-label">YOUR SPACE</div>
       <nav className="main-nav" aria-label="Main navigation">
-        <button className={`nav-item ${page === "board" ? "current" : ""}`} onClick={() => setPage("board")}><span className="nav-icon"><Move size={17} /></span><span>Idea board</span><span className="nav-count">{nodes.length}</span></button>
+        <button className={`nav-item ${page === "board" && filter !== "schedule_block" ? "current" : ""}`} onClick={() => { setPage("board"); setFilter("all"); setSearch(""); }}><span className="nav-icon"><Move size={17} /></span><span>Idea board</span><span className="nav-count">{nodes.length}</span></button>
         <button className={`nav-item ${page === "sessions" ? "current" : ""}`} onClick={() => setPage("sessions")}><span className="nav-icon"><Focus size={17} /></span><span>Gentle sessions</span></button>
-        <button className="nav-item" onClick={() => setDialog("schedule")}><span className="nav-icon"><Clock3 size={17} /></span><span>Flexible planner</span><Plus size={15} className="nav-action" /></button>
+        <button className={`nav-item ${page === "board" && filter === "schedule_block" ? "current" : ""}`} onClick={() => { setPage("board"); setFilter("schedule_block"); setSearch(""); }}><span className="nav-icon"><Clock3 size={17} /></span><span>Flexible planner</span></button>
       </nav>
       <div className="side-label tools-label">MAKE SOME ROOM</div>
       <div className="offload-actions">
@@ -1209,9 +1228,9 @@ function App() {
       </div>
     </div>
     <nav className="mobile-nav" aria-label="Mobile navigation">
-      <button className={page === "board" ? "current" : ""} onClick={() => setPage("board")}><Move size={17} /><span>Board</span></button>
+      <button className={page === "board" && filter !== "schedule_block" ? "current" : ""} onClick={() => { setPage("board"); setFilter("all"); setSearch(""); }}><Move size={17} /><span>Board</span></button>
       <button className={page === "sessions" ? "current" : ""} onClick={() => void startSession("brain_dump")}><Focus size={17} /><span>Sessions</span></button>
-      <button onClick={() => setDialog("schedule")}><Clock3 size={17} /><span>Plan</span></button>
+      <button className={page === "board" && filter === "schedule_block" ? "current" : ""} onClick={() => { setPage("board"); setFilter("schedule_block"); setSearch(""); }}><Clock3 size={17} /><span>Plan</span></button>
       <button onClick={() => setDialog("lecture")}><Upload size={17} /><span>Notes</span></button>
       <button className={page === "preferences" ? "current" : ""} onClick={() => setPage("preferences")}><Settings2 size={17} /><span>Comfort</span></button>
     </nav>
