@@ -86,6 +86,14 @@ const defaultIdeas = [
   { title: "Try one tiny recap", content: "Read one idea, look away, and write a one-sentence summary from memory. Stop whenever you need to.", type: "task_microstep" as NodeType, x: 850, y: 210, colorToken: "mint", summary: "Recall one idea in your own words." },
   { title: "Flexible study block", content: "A gentle anchor, not a deadline. Move it, shorten it, or pause whenever that feels helpful.", type: "schedule_block" as NodeType, x: 120, y: 470, colorToken: "butter", summary: "Low energy · move, shorten, or pause." },
 ];
+const demoIdeas: Array<Pick<SpatialNode, "title" | "content" | "summary" | "type" | "energyLevel" | "colorToken">> = [
+  { title: "Spaced repetition", content: "Revisit an idea after a short gap, then gradually leave more time between reviews.", summary: "Return to ideas after growing pauses.", type: "concept", energyLevel: "low", colorToken: "lavender" },
+  { title: "Active recall", content: "Close your notes and try to explain one idea from memory before rereading.", summary: "Retrieve an idea before you reread.", type: "lecture_chunk", energyLevel: "medium", colorToken: "sky" },
+  { title: "Pomodoro pause", content: "After a focused study block, take a short break to stretch, rest, or get water.", summary: "Take a real pause after focused work.", type: "schedule_block", energyLevel: "low", colorToken: "butter" },
+  { title: "One retrieval question", content: "Write one question about today's material, then answer it without looking.", summary: "Make one question from today's notes.", type: "task_microstep", energyLevel: "high", colorToken: "peach" },
+  { title: "A question to revisit", content: "What do I remember about this topic without looking at my notes?", summary: "Leave yourself a question for later.", type: "voice_note", energyLevel: "medium", colorToken: "blue" },
+  { title: "Next step: review one card", content: "Choose one card to revisit tomorrow and see what comes back to mind.", summary: "Pick one card for a gentle review.", type: "task_microstep", energyLevel: "low", colorToken: "mint" },
+];
 let initialWorkspaceCreation: Promise<Workspace> | null = null;
 
 function createInitialWorkspace(): Promise<Workspace> {
@@ -132,6 +140,7 @@ function App() {
   const [page, setPage] = useState<Page>("board");
   const [dialog, setDialog] = useState<Dialog>(null);
   const [busy, setBusy] = useState(false);
+  const [loadingDemoCards, setLoadingDemoCards] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [search, setSearch] = useState("");
@@ -431,6 +440,46 @@ function App() {
       announce("A new idea has a home.");
     } catch (cause) { setError(messageOf(cause)); }
     finally { setBusy(false); }
+  }
+
+  async function loadDemoCards() {
+    if (!workspace || loadingDemoCards) return;
+    setLoadingDemoCards(true);
+    setError("");
+    const existingTitles = new Set(nodes.map((node) => node.title.trim().toLowerCase()));
+    const missingIdeas = demoIdeas.filter((idea) => !existingTitles.has(idea.title.toLowerCase()));
+    let addedCount = 0;
+    try {
+      if (missingIdeas.length) await createCheckpoint();
+      for (const [index, idea] of missingIdeas.entries()) {
+        const orderIndex = nodes.length + index;
+        const result = await post<{ node: SpatialNode }>(`/workspaces/${workspace.id}/nodes`, {
+          ...idea,
+          x: 100 + (orderIndex % 3) * 350,
+          y: 100 + Math.floor(orderIndex / 3) * 250,
+          orderIndex,
+        });
+        existingTitles.add(idea.title.toLowerCase());
+        setNodes((current) => [...current, result.node]);
+        addedCount += 1;
+      }
+      const message = addedCount
+        ? `Added ${addedCount} demo cards to your board.`
+        : "These demo cards are already on your board.";
+      setNotice(message);
+      window.setTimeout(() => setNotice((current) => current === message ? "" : current), 3000);
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally {
+      setLoadingDemoCards(false);
+    }
+  }
+
+  function renderDemoCardsButton() {
+    return <button className="button button-quiet" onClick={() => void loadDemoCards()} disabled={loadingDemoCards || busy}>
+      {loadingDemoCards ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />}
+      {loadingDemoCards ? "Loading demo cards…" : "Load Demo Cards"}
+    </button>;
   }
 
   async function startSession(mode: string) {
@@ -840,6 +889,7 @@ function App() {
           </div>
           <div className="board-heading-actions">
             <button className="button button-quiet" onClick={restorePrevious} disabled={!checkpoints.length || busy} title="Restore last checkpoint (Ctrl/Cmd + Z)"><Undo2 size={16} /> Undo</button>
+            {renderDemoCardsButton()}
             <button className="button button-soft" onClick={() => setDialog("card")}><Plus size={16} /> New thought</button>
           </div>
         </div>
