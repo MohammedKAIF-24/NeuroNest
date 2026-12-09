@@ -23,6 +23,30 @@ Backend/                     Optional Express + TypeScript + Prisma + SQLite API
 - **UserPreferences** stores narrator, palette, font scale, camera, and sensor choices.
 - **BiometricReading** stores an explicitly submitted self-report or simulated state; **TelemetryEvent** stores allow-listed interaction metadata only.
 
+## Supabase setup and local run
+
+Requires Node.js 20 or newer.
+
+1. Create a project in the [Supabase Dashboard](https://supabase.com/dashboard). Copy its Project URL and publishable (anon) key from the project's API settings. Do not use a `service_role` key in the client.
+2. In the Supabase project's **SQL Editor**, open `supabase/migrations/0001_init.sql` from this repository and run its contents. It creates the app's tables and enables temporary policies that allow anyone with the project URL to read, insert, update, and delete data. Replace these policies when authentication is added; use dummy data until then.
+3. Copy the client env example and fill in the Project URL and publishable (anon) key:
+
+```powershell
+cd client
+Copy-Item .env.example .env
+```
+
+Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in `client/.env`. Keep this file local; never put a `service_role` key in client code or environment files.
+
+4. Install dependencies and start the app:
+
+```powershell
+npm install
+npm run dev
+```
+
+Open the Vite URL printed in the terminal (normally `http://localhost:5173`). The first browser profile creates a sample workspace. Its profile id is stored in that browser's local storage; it is not an authentication or security boundary.
+
 ### Build and tests
 ```powershell
 cd client
