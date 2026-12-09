@@ -808,6 +808,7 @@ function App() {
               return <article
                 key={node.id}
                 className={`idea-card card-${node.colorToken} ${selectedId === node.id ? "is-active" : ""} ${node.status === "completed" ? "is-complete" : ""} ${connectFrom === node.id ? "is-source" : ""}`}
+                data-node-type={node.type}
                 style={{ left: node.x, top: node.y, width: node.width, minHeight: node.height }}
                 onPointerDown={(event) => startCardDrag(event, node)}
                 onClick={() => {
